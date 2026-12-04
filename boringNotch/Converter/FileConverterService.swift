@@ -120,6 +120,11 @@ enum FileConverterService {
             try (document.string ?? "").write(to: output, atomically: true, encoding: .utf8)
             return [output]
 
+        case .smallMP4:
+            let output = uniqueURL(in: dir, base: base, ext: "mp4")
+            try await compressVideo(source, output: output, progress: progress)
+            return [output]
+
         case .mp4, .hevc, .mov, .extractAudio, .m4a:
             let output = uniqueURL(in: dir, base: base, ext: format.fileExtension)
             try await exportAV(source, format: format, quality: options.videoQuality, output: output, progress: progress)
@@ -401,6 +406,144 @@ enum FileConverterService {
         if writer.status != .completed {
             throw ConversionError.failed(writer.error?.localizedDescription ?? "Couldn't write audio")
         }
+    }
+
+    /// Small H.264 MP4: longest side capped at 1920 px, at most 60 fps, about 2 Mbps video
+    /// and AAC 128 kbps audio. Scaling and frame-rate capping go through a video composition,
+    /// because an AVAssetWriter does not resize frames itself.
+    private static func compressVideo(_ source: URL, output: URL, progress: @escaping Progress) async throws {
+        let asset = AVURLAsset(url: source)
+        guard let videoTrack = try await asset.loadTracks(withMediaType: .video).first else {
+            throw ConversionError.unsupported("\(source.lastPathComponent) has no video")
+        }
+        let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+        let duration = try await asset.load(.duration)
+        let natural = try await videoTrack.load(.naturalSize)
+        let transform = try await videoTrack.load(.preferredTransform)
+        let nominalRate = Double(try await videoTrack.load(.nominalFrameRate))
+
+        let displayed = natural.applying(transform)
+        let displayWidth = abs(displayed.width)
+        let displayHeight = abs(displayed.height)
+        let scale = min(1, 1920 / max(displayWidth, displayHeight))
+        let width = evenPixels(displayWidth * scale)
+        let height = evenPixels(displayHeight * scale)
+        let fps = nominalRate > 0 ? min(nominalRate, 60) : 60
+
+        let instruction = AVMutableVideoCompositionInstruction()
+        instruction.timeRange = CMTimeRange(start: .zero, duration: duration)
+        let layer = AVMutableVideoCompositionLayerInstruction(assetTrack: videoTrack)
+        layer.setTransform(transform.concatenating(CGAffineTransform(scaleX: scale, y: scale)), at: .zero)
+        instruction.layerInstructions = [layer]
+        let composition = AVMutableVideoComposition()
+        composition.instructions = [instruction]
+        composition.renderSize = CGSize(width: width, height: height)
+        composition.frameDuration = CMTime(value: 1000, timescale: CMTimeScale((fps * 1000).rounded()))
+
+        let reader = try AVAssetReader(asset: asset)
+        let videoOutput = AVAssetReaderVideoCompositionOutput(
+            videoTracks: [videoTrack],
+            videoSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange]
+        )
+        videoOutput.videoComposition = composition
+        reader.add(videoOutput)
+
+        var audioOutput: AVAssetReaderAudioMixOutput?
+        if !audioTracks.isEmpty {
+            let pcm: [String: Any] = [
+                AVFormatIDKey: kAudioFormatLinearPCM,
+                AVSampleRateKey: 44_100,
+                AVNumberOfChannelsKey: 2,
+                AVLinearPCMBitDepthKey: 16,
+                AVLinearPCMIsFloatKey: false,
+                AVLinearPCMIsBigEndianKey: false,
+                AVLinearPCMIsNonInterleaved: false,
+            ]
+            let output = AVAssetReaderAudioMixOutput(audioTracks: audioTracks, audioSettings: pcm)
+            reader.add(output)
+            audioOutput = output
+        }
+
+        let writer = try AVAssetWriter(outputURL: output, fileType: .mp4)
+        let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoWidthKey: width,
+            AVVideoHeightKey: height,
+            AVVideoCompressionPropertiesKey: [
+                AVVideoAverageBitRateKey: 2_000_000,
+                AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
+            ],
+        ])
+        videoInput.expectsMediaDataInRealTime = false
+        writer.add(videoInput)
+
+        var audioInput: AVAssetWriterInput?
+        if audioOutput != nil {
+            let input = AVAssetWriterInput(mediaType: .audio, outputSettings: [
+                AVFormatIDKey: kAudioFormatMPEG4AAC,
+                AVSampleRateKey: 44_100,
+                AVNumberOfChannelsKey: 2,
+                AVEncoderBitRateKey: 128_000,
+            ])
+            input.expectsMediaDataInRealTime = false
+            writer.add(input)
+            audioInput = input
+        }
+
+        guard reader.startReading() else {
+            throw ConversionError.failed(reader.error?.localizedDescription ?? "Couldn't read \(source.lastPathComponent)")
+        }
+        writer.startWriting()
+        writer.startSession(atSourceTime: .zero)
+
+        let seconds = duration.seconds
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask {
+                await pump(videoInput, on: DispatchQueue(label: "boringNotch.converter.video")) {
+                    guard let buffer = videoOutput.copyNextSampleBuffer() else { return nil }
+                    if seconds > 0 {
+                        progress(min(1, CMSampleBufferGetPresentationTimeStamp(buffer).seconds / seconds))
+                    }
+                    return buffer
+                }
+            }
+            if let audioInput, let audioOutput {
+                group.addTask {
+                    await pump(audioInput, on: DispatchQueue(label: "boringNotch.converter.audio")) {
+                        audioOutput.copyNextSampleBuffer()
+                    }
+                }
+            }
+        }
+
+        if reader.status == .failed {
+            throw ConversionError.failed(reader.error?.localizedDescription ?? "Couldn't read \(source.lastPathComponent)")
+        }
+        await writer.finishWriting()
+        if writer.status != .completed {
+            throw ConversionError.failed(writer.error?.localizedDescription ?? "Couldn't write \(output.lastPathComponent)")
+        }
+    }
+
+    /// Feeds `input` from `next` until the source is exhausted, then marks the input finished.
+    private static func pump(_ input: AVAssetWriterInput, on queue: DispatchQueue, next: @escaping () -> CMSampleBuffer?) async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            input.requestMediaDataWhenReady(on: queue) {
+                while input.isReadyForMoreMediaData {
+                    guard let buffer = next() else {
+                        input.markAsFinished()
+                        continuation.resume()
+                        return
+                    }
+                    input.append(buffer)
+                }
+            }
+        }
+    }
+
+    /// Rounds down to an even pixel count (H.264 needs even dimensions), minimum 2.
+    private static func evenPixels(_ value: CGFloat) -> Int {
+        max(2, Int(value.rounded()) & ~1)
     }
 
     private static func videoToGIF(_ source: URL, quality: VideoQuality, output: URL, progress: @escaping Progress) async throws {
