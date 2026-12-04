@@ -56,7 +56,7 @@ enum OutputFormat: String, CaseIterable, Identifiable, Hashable {
     // PDF
     case pdfToPNG, pdfToJPEG, pdfToText, pdfMerge
     // Video
-    case mp4, hevc, mov, videoGIF, extractAudio
+    case smallMP4, mp4, hevc, mov, videoGIF, extractAudio
     // Audio
     case m4a, wav, aiff
     // Documents
@@ -76,6 +76,7 @@ enum OutputFormat: String, CaseIterable, Identifiable, Hashable {
         case .imagePDF, .docPDF: return "PDF"
         case .pdfToText, .txt: return "Text"
         case .pdfMerge: return "Merge"
+        case .smallMP4: return "Small MP4"
         case .mp4: return "MP4"
         case .hevc: return "HEVC"
         case .mov: return "MOV"
@@ -104,6 +105,7 @@ enum OutputFormat: String, CaseIterable, Identifiable, Hashable {
         case .pdfToJPEG: return "Each page"
         case .pdfToText: return "Extract"
         case .pdfMerge: return "One PDF"
+        case .smallMP4: return "Smaller file"
         case .mp4: return "H.264"
         case .hevc: return "H.265"
         case .mov: return "QuickTime"
@@ -128,7 +130,7 @@ enum OutputFormat: String, CaseIterable, Identifiable, Hashable {
         case .imagePDF, .docPDF: return "doc.richtext"
         case .pdfToText, .txt: return "text.alignleft"
         case .pdfMerge: return "rectangle.stack.badge.plus"
-        case .mp4, .hevc, .mov: return "film"
+        case .smallMP4, .mp4, .hevc, .mov: return "film"
         case .extractAudio, .m4a, .wav, .aiff: return "waveform"
         case .docx, .rtf, .odt: return "doc.text"
         case .html: return "chevron.left.forwardslash.chevron.right"
@@ -146,7 +148,7 @@ enum OutputFormat: String, CaseIterable, Identifiable, Hashable {
         case .bmp: return "bmp"
         case .imagePDF, .docPDF, .pdfMerge: return "pdf"
         case .pdfToText, .txt: return "txt"
-        case .mp4, .hevc: return "mp4"
+        case .smallMP4, .mp4, .hevc: return "mp4"
         case .mov: return "mov"
         case .extractAudio, .m4a: return "m4a"
         case .wav: return "wav"
@@ -204,7 +206,7 @@ enum OutputFormat: String, CaseIterable, Identifiable, Hashable {
                 return writableImageTypes.contains(type.identifier)
             }
         case .pdf: return [.pdfToPNG, .pdfToJPEG, .pdfToText, .pdfMerge]
-        case .video: return [.mp4, .hevc, .mov, .videoGIF, .extractAudio]
+        case .video: return [.smallMP4, .mp4, .hevc, .mov, .videoGIF, .extractAudio]
         case .audio: return [.m4a, .wav, .aiff]
         case .document: return [.docx, .rtf, .html, .txt, .odt, .docPDF]
         }
@@ -227,7 +229,7 @@ enum OutputFormat: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .jpeg: return ext == "jpg" || ext == "jpeg"
         case .tiff: return ext == "tif" || ext == "tiff"
-        case .mp4, .hevc, .pdfMerge, .docPDF, .imagePDF, .pdfToPNG, .pdfToJPEG, .pdfToText, .videoGIF, .extractAudio:
+        case .smallMP4, .mp4, .hevc, .pdfMerge, .docPDF, .imagePDF, .pdfToPNG, .pdfToJPEG, .pdfToText, .videoGIF, .extractAudio:
             return false
         default: return ext == fileExtension
         }
