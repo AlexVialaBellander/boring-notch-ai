@@ -404,8 +404,11 @@ struct ContentView: View {
         .padding(.bottom, showsUsageStrip && hasPhysicalNotch && usagePeekVisible ? CodexBarStrip.height + 2 : 0)
         .overlay(alignment: hasPhysicalNotch ? .bottom : .center) {
             if showsUsageStrip && (!hasPhysicalNotch || usagePeekVisible) {
+                // Physical-notch displays place the strip near the bottom corner curves;
+                // non-notch displays centre it between the straight vertical walls.
+                let horizontalInset = hasPhysicalNotch ? 2 * cornerRadiusInsets.closed.bottom : 20
                 CodexBarStrip(stats: codexBar.stripStats)
-                    .frame(width: max(0, vm.closedNotchSize.width - 2 * cornerRadiusInsets.closed.bottom), height: CodexBarStrip.height)
+                    .frame(width: max(0, vm.closedNotchSize.width - horizontalInset), height: CodexBarStrip.height)
                     .padding(.bottom, hasPhysicalNotch ? 2 : 0)
                     .transition(.opacity)
             }
